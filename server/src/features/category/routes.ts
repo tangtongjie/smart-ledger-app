@@ -1,31 +1,31 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import crypto from 'crypto';
-import { db } from '../../shared/db';
+import { query } from '../../shared/db';
 import { authenticate } from '../../shared/middleware/auth';
 import { ValidationError, NotFoundError, ForbiddenError } from '../../shared/errors';
 
 const router = Router();
 
 // Get all categories for current user (system + custom)
-router.get('/', authenticate, (req: Request, res: Response) => {
+router.get('/', authenticate, async (req: Request, res: Response) => {
   const userId = req.user!.userId;
 
-  const categories = db.prepare(`
+  const result = await query(`
     SELECT c1.id, c1.name, c1.parent_id, c1.level, c1.sort_order, c1.is_system, c1.icon,
       COALESCE(c2.name, '') as parent_name
     FROM categories c1
     LEFT JOIN categories c2 ON c1.parent_id = c2.id
-    WHERE c1.user_id IS NULL OR c1.user_id = ?
+    WHERE c1.user_id IS NULL OR c1.user_id = $1
     ORDER BY c1.level, c1.sort_order
-  `).all(userId) as any[];
+  `, [userId]);
 
-  const tree = buildTree(categories);
+  const tree = buildTree(result.rows);
   res.json(tree);
 });
 
 // Create custom category
-router.post('/', authenticate, (req: Request, res: Response) => {
+router.post('/', authenticate, async (req: Request, res: Response) => {
   const schema = z.object({
     name: z.string().min(1, '分类名称不能为空').max(20, '分类名称最多20个字符'),
     parentId: z.string().nullable().optional(),
@@ -40,24 +40,29 @@ router.post('/', authenticate, (req: Request, res: Response) => {
   const id = crypto.randomUUID();
 
   const level = parentId ? 2 : 1;
-  const maxSort = db.prepare(`
+  const maxSort = await query(`
     SELECT COALESCE(MAX(sort_order), -1) as max_sort FROM categories
-    WHERE (user_id = ? OR user_id IS NULL) AND level = ? AND (parent_id = ? OR (? IS NULL AND parent_id IS NULL))
-  `).get(userId, level, parentId || null, parentId) as any;
+    WHERE (user_id = $1 OR user_id IS NULL) AND level = $2 AND (parent_id = $3 OR ($4 IS NULL AND parent_id IS NULL))
+  `, [userId, level, parentId || null, parentId || null]);
 
-  db.prepare('INSERT INTO categories (id, user_id, name, parent_id, level, sort_order, is_system, icon) VALUES (?, ?, ?, ?, ?, ?, 0, ?)')
-    .run(id, userId, name, parentId || null, level, (maxSort?.max_sort ?? -1) + 1, icon || '');
+  const sortOrder = (parseInt(maxSort.rows[0]?.max_sort ?? '-1') + 1);
 
-  const category = db.prepare('SELECT * FROM categories WHERE id = ?').get(id);
-  res.status(201).json(category);
+  await query(
+    'INSERT INTO categories (id, user_id, name, parent_id, level, sort_order, is_system, icon) VALUES ($1, $2, $3, $4, $5, $6, 0, $7)',
+    [id, userId, name, parentId || null, level, sortOrder, icon || '']
+  );
+
+  const result = await query('SELECT * FROM categories WHERE id = $1', [id]);
+  res.status(201).json(result.rows[0]);
 });
 
 // Update custom category
-router.put('/:id', authenticate, (req: Request, res: Response) => {
+router.put('/:id', authenticate, async (req: Request, res: Response) => {
   const { id } = req.params;
   const userId = req.user!.userId;
 
-  const category = db.prepare('SELECT * FROM categories WHERE id = ?').get(id) as any;
+  const catResult = await query('SELECT * FROM categories WHERE id = $1', [id]);
+  const category = catResult.rows[0];
   if (!category) throw new NotFoundError('分类', id);
   if (category.is_system) throw new ForbiddenError('不能修改系统默认分类');
   if (category.user_id !== userId) throw new ForbiddenError();
@@ -73,51 +78,47 @@ router.put('/:id', authenticate, (req: Request, res: Response) => {
 
   const { name, sortOrder, icon } = parsed.data;
   if (name) {
-    db.prepare('UPDATE categories SET name = ? WHERE id = ?').run(name, id);
+    await query('UPDATE categories SET name = $1 WHERE id = $2', [name, id]);
   }
   if (sortOrder !== undefined) {
-    db.prepare('UPDATE categories SET sort_order = ? WHERE id = ?').run(sortOrder, id);
+    await query('UPDATE categories SET sort_order = $1 WHERE id = $2', [sortOrder, id]);
   }
   if (icon !== undefined) {
-    db.prepare('UPDATE categories SET icon = ? WHERE id = ?').run(icon, id);
+    await query('UPDATE categories SET icon = $1 WHERE id = $2', [icon, id]);
   }
 
-  const updated = db.prepare('SELECT * FROM categories WHERE id = ?').get(id);
-  res.json(updated);
+  const updated = await query('SELECT * FROM categories WHERE id = $1', [id]);
+  res.json(updated.rows[0]);
 });
 
 // Delete custom category
-router.delete('/:id', authenticate, (req: Request, res: Response) => {
+router.delete('/:id', authenticate, async (req: Request, res: Response) => {
   const { id } = req.params;
   const userId = req.user!.userId;
 
-  const category = db.prepare('SELECT * FROM categories WHERE id = ?').get(id) as any;
+  const catResult = await query('SELECT * FROM categories WHERE id = $1', [id]);
+  const category = catResult.rows[0];
   if (!category) throw new NotFoundError('分类', id);
   if (category.is_system) throw new ForbiddenError('不能删除系统默认分类');
   if (category.user_id !== userId) throw new ForbiddenError();
 
-  // Delete children first
-  db.prepare('DELETE FROM categories WHERE parent_id = ?').run(id);
-  db.prepare('DELETE FROM categories WHERE id = ?').run(id);
+  await query('DELETE FROM categories WHERE parent_id = $1', [id]);
+  await query('DELETE FROM categories WHERE id = $1', [id]);
 
   res.json({ message: '删除成功' });
 });
 
 // Reorder categories
-router.put('/reorder', authenticate, (req: Request, res: Response) => {
+router.put('/reorder', authenticate, async (req: Request, res: Response) => {
   const schema = z.object({
     items: z.array(z.object({ id: z.string(), sortOrder: z.number() })),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) throw new ValidationError('输入验证失败');
 
-  const update = db.prepare('UPDATE categories SET sort_order = ? WHERE id = ?');
-  const transaction = db.transaction(() => {
-    for (const item of parsed.data.items) {
-      update.run(item.sortOrder, item.id);
-    }
-  });
-  transaction();
+  for (const item of parsed.data.items) {
+    await query('UPDATE categories SET sort_order = $1 WHERE id = $2', [item.sortOrder, item.id]);
+  }
 
   res.json({ message: '排序已更新' });
 });

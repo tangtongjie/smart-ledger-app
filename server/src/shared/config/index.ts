@@ -14,9 +14,9 @@ export const config = {
     expiresIn: '7d',
   },
   db: {
-    path: process.env.DB_PATH || path.join(__dirname, '../../data/smart-ledger.db'),
+    url: process.env.DATABASE_URL || `postgresql://localhost:5432/smartledger`,
   },
   cors: {
-    origin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+    origin: process.env.CORS_ORIGIN || '*',
   },
 } as const;

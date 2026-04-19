@@ -41,9 +41,7 @@ const clientDist = process.env.NODE_ENV === 'production'
 app.use(express.static(clientDist, { maxAge: '1d' }));
 
 // SPA fallback: all non-API, non-static routes return index.html
-// This ensures React Router works on page refresh
 app.get('*', (req, res, next) => {
-  // Skip API routes (should have been handled above)
   if (req.path.startsWith('/api/')) {
     return next();
   }
@@ -59,13 +57,16 @@ app.get('*', (req, res, next) => {
 app.use(errorHandler);
 
 // Initialize and start
-initDatabase();
-
 const port = config.port;
-app.listen(port, '0.0.0.0', () => {
-  console.log(`🚀 Smart Ledger server running on port ${port}`);
-  console.log(`   Environment: ${config.nodeEnv}`);
-  console.log(`   Database: ${config.db.path}`);
+
+initDatabase().then(() => {
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`🚀 Smart Ledger server running on port ${port}`);
+    console.log(`   Environment: ${config.nodeEnv}`);
+  });
+}).catch(err => {
+  console.error('Failed to initialize database:', err);
+  process.exit(1);
 });
 
 export { app };

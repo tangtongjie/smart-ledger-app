@@ -1,14 +1,14 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import crypto from 'crypto';
-import { db } from '../../shared/db';
+import { query } from '../../shared/db';
 import { authenticate } from '../../shared/middleware/auth';
 import { ValidationError, NotFoundError } from '../../shared/errors';
 
 const router = Router();
 
 // Parse natural language input (smart intent recognition)
-router.post('/parse', authenticate, (req: Request, res: Response) => {
+router.post('/parse', authenticate, async (req: Request, res: Response) => {
   const schema = z.object({
     text: z.string().min(1, '请输入记账内容'),
   });
@@ -16,12 +16,12 @@ router.post('/parse', authenticate, (req: Request, res: Response) => {
   if (!parsed.success) throw new ValidationError('输入验证失败');
 
   const { text } = parsed.data;
-  const result = parseNaturalLanguage(text);
+  const result = await parseNaturalLanguage(text);
   res.json(result);
 });
 
 // Create a record
-router.post('/', authenticate, (req: Request, res: Response) => {
+router.post('/', authenticate, async (req: Request, res: Response) => {
   const schema = z.object({
     type: z.enum(['income', 'expense']),
     categoryId: z.string().min(1),
@@ -41,25 +41,25 @@ router.post('/', authenticate, (req: Request, res: Response) => {
   const id = crypto.randomUUID();
   const date = recordDate || new Date().toISOString().slice(0, 10);
 
-  db.prepare(`
+  await query(`
     INSERT INTO records (id, user_id, type, category_id, amount, note, record_date)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(id, userId, type, categoryId, amount, note || '', date);
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
+  `, [id, userId, type, categoryId, amount, note || '', date]);
 
-  const record = db.prepare(`
+  const result = await query(`
     SELECT r.*, c.name as category_name, c.icon as category_icon, c.parent_id,
       pc.name as parent_category_name
     FROM records r
     JOIN categories c ON r.category_id = c.id
     LEFT JOIN categories pc ON c.parent_id = pc.id
-    WHERE r.id = ?
-  `).get(id);
+    WHERE r.id = $1
+  `, [id]);
 
-  res.status(201).json(record);
+  res.status(201).json(result.rows[0]);
 });
 
 // Get records with filters
-router.get('/', authenticate, (req: Request, res: Response) => {
+router.get('/', authenticate, async (req: Request, res: Response) => {
   const userId = req.user!.userId;
   const { type, startDate, endDate, categoryId, page = '1', pageSize = '20' } = req.query;
 
@@ -69,33 +69,36 @@ router.get('/', authenticate, (req: Request, res: Response) => {
     FROM records r
     JOIN categories c ON r.category_id = c.id
     LEFT JOIN categories pc ON c.parent_id = pc.id
-    WHERE r.user_id = ?
+    WHERE r.user_id = $1
   `;
   const params: any[] = [userId];
+  let paramIdx = 2;
 
-  if (type) { sql += ' AND r.type = ?'; params.push(type); }
-  if (startDate) { sql += ' AND r.record_date >= ?'; params.push(startDate); }
-  if (endDate) { sql += ' AND r.record_date <= ?'; params.push(endDate); }
-  if (categoryId) { sql += ' AND r.category_id = ?'; params.push(categoryId); }
+  if (type) { sql += ` AND r.type = $${paramIdx++}`; params.push(type); }
+  if (startDate) { sql += ` AND r.record_date >= $${paramIdx++}`; params.push(startDate); }
+  if (endDate) { sql += ` AND r.record_date <= $${paramIdx++}`; params.push(endDate); }
+  if (categoryId) { sql += ` AND r.category_id = $${paramIdx++}`; params.push(categoryId); }
 
   const countSql = sql.replace(/SELECT r\.\*.*FROM/, 'SELECT COUNT(*) as total FROM');
-  const total = (db.prepare(countSql).get(...params) as any).total;
+  const countResult = await query(countSql, params);
+  const total = parseInt(countResult.rows[0].total);
 
   sql += ' ORDER BY r.record_date DESC, r.created_at DESC';
   const offset = (parseInt(page as string) - 1) * parseInt(pageSize as string);
-  sql += ' LIMIT ? OFFSET ?';
+  sql += ` LIMIT $${paramIdx++} OFFSET $${paramIdx++}`;
   params.push(parseInt(pageSize as string), offset);
 
-  const records = db.prepare(sql).all(...params);
-  res.json({ records, total, page: parseInt(page as string), pageSize: parseInt(pageSize as string) });
+  const records = await query(sql, params);
+  res.json({ records: records.rows, total, page: parseInt(page as string), pageSize: parseInt(pageSize as string) });
 });
 
 // Update a record
-router.put('/:id', authenticate, (req: Request, res: Response) => {
+router.put('/:id', authenticate, async (req: Request, res: Response) => {
   const { id } = req.params;
   const userId = req.user!.userId;
 
-  const existing = db.prepare('SELECT * FROM records WHERE id = ? AND user_id = ?').get(id, userId) as any;
+  const existingResult = await query('SELECT * FROM records WHERE id = $1 AND user_id = $2', [id, userId]);
+  const existing = existingResult.rows[0];
   if (!existing) throw new NotFoundError('账单记录', id);
 
   const schema = z.object({
@@ -112,49 +115,52 @@ router.put('/:id', authenticate, (req: Request, res: Response) => {
   const updates = parsed.data;
   const setClauses: string[] = [];
   const params: any[] = [];
+  let paramIdx = 1;
 
-  if (updates.type) { setClauses.push('type = ?'); params.push(updates.type); }
+  if (updates.type) { setClauses.push(`type = $${paramIdx++}`); params.push(updates.type); }
   if (updates.categoryId) {
-    setClauses.push('category_id = ?');
+    setClauses.push(`category_id = $${paramIdx++}`);
     params.push(updates.categoryId);
 
     // Record correction for AI learning
     if (updates.categoryId !== existing.category_id) {
-      db.prepare('INSERT INTO category_corrections (id, user_id, input_text, corrected_category_id) VALUES (?, ?, ?, ?)')
-        .run(crypto.randomUUID(), userId, existing.note || '', updates.categoryId);
+      await query(
+        'INSERT INTO category_corrections (id, user_id, input_text, corrected_category_id) VALUES ($1, $2, $3, $4)',
+        [crypto.randomUUID(), userId, existing.note || '', updates.categoryId]
+      );
     }
   }
-  if (updates.amount) { setClauses.push('amount = ?'); params.push(updates.amount); }
-  if (updates.note !== undefined) { setClauses.push('note = ?'); params.push(updates.note); }
-  if (updates.recordDate) { setClauses.push('record_date = ?'); params.push(updates.recordDate); }
+  if (updates.amount) { setClauses.push(`amount = $${paramIdx++}`); params.push(updates.amount); }
+  if (updates.note !== undefined) { setClauses.push(`note = $${paramIdx++}`); params.push(updates.note); }
+  if (updates.recordDate) { setClauses.push(`record_date = $${paramIdx++}`); params.push(updates.recordDate); }
 
   if (setClauses.length > 0) {
-    setClauses.push('updated_at = datetime("now")');
+    setClauses.push(`updated_at = NOW()`);
     params.push(id);
-    db.prepare(`UPDATE records SET ${setClauses.join(', ')} WHERE id = ?`).run(...params);
+    await query(`UPDATE records SET ${setClauses.join(', ')} WHERE id = $${paramIdx}`, params);
   }
 
-  const record = db.prepare(`
+  const result = await query(`
     SELECT r.*, c.name as category_name, c.icon as category_icon, c.parent_id,
       pc.name as parent_category_name
     FROM records r
     JOIN categories c ON r.category_id = c.id
     LEFT JOIN categories pc ON c.parent_id = pc.id
-    WHERE r.id = ?
-  `).get(id);
+    WHERE r.id = $1
+  `, [id]);
 
-  res.json(record);
+  res.json(result.rows[0]);
 });
 
 // Delete a record
-router.delete('/:id', authenticate, (req: Request, res: Response) => {
+router.delete('/:id', authenticate, async (req: Request, res: Response) => {
   const { id } = req.params;
   const userId = req.user!.userId;
 
-  const existing = db.prepare('SELECT * FROM records WHERE id = ? AND user_id = ?').get(id, userId);
-  if (!existing) throw new NotFoundError('账单记录', id);
+  const existing = await query('SELECT * FROM records WHERE id = $1 AND user_id = $2', [id, userId]);
+  if (existing.rows.length === 0) throw new NotFoundError('账单记录', id);
 
-  db.prepare('DELETE FROM records WHERE id = ?').run(id);
+  await query('DELETE FROM records WHERE id = $1', [id]);
   res.json({ message: '删除成功' });
 });
 
@@ -170,7 +176,7 @@ interface ParseResult {
   confidence: number;
 }
 
-function parseNaturalLanguage(text: string): Partial<ParseResult> {
+async function parseNaturalLanguage(text: string): Promise<Partial<ParseResult>> {
   let type: 'income' | 'expense' = 'expense';
   let amount = 0;
   let note = text;
@@ -240,7 +246,11 @@ function parseNaturalLanguage(text: string): Partial<ParseResult> {
 
   if (bestMatch) {
     categoryId = bestMatch;
-    const cat = db.prepare('SELECT c.*, pc.name as parent_name FROM categories c LEFT JOIN categories pc ON c.parent_id = pc.id WHERE c.id = ?').get(bestMatch) as any;
+    const catResult = await query(
+      'SELECT c.*, pc.name as parent_name FROM categories c LEFT JOIN categories pc ON c.parent_id = pc.id WHERE c.id = $1',
+      [bestMatch]
+    );
+    const cat = catResult.rows[0];
     if (cat) {
       categoryName = cat.parent_name ? `${cat.parent_name} - ${cat.name}` : cat.name;
       confidence = bestScore > 2 ? 0.9 : 0.7;
