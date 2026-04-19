@@ -1,36 +1,26 @@
-import pg from 'pg';
+import Database from 'better-sqlite3';
+import path from 'path';
 import { config } from '../config';
 
-const pool = new pg.Pool({
-  connectionString: config.db.url,
-  ssl: config.db.url.includes('railway') || config.db.url.includes('render') || config.db.url.includes('supabase')
-    ? { rejectUnauthorized: false }
-    : false,
-});
+const db = new Database(config.db.path);
 
-pool.on('error', (err) => {
-  console.error('Unexpected DB error:', err);
-});
+// Enable WAL mode for better concurrent read performance
+db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
 
-export async function query(text: string, params?: any[]) {
-  const start = Date.now();
-  const result = await pool.query(text, params);
-  return result;
+export function getDb() {
+  return db;
 }
 
-export async function getClient() {
-  return pool.connect();
-}
-
-export async function initDatabase() {
-  await query(`
+export function initDatabase() {
+  db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       username TEXT NOT NULL,
       email TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
-      created_at TEXT DEFAULT (NOW() AT TIME ZONE 'UTC'),
-      updated_at TEXT DEFAULT (NOW() AT TIME ZONE 'UTC')
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now'))
     );
 
     CREATE TABLE IF NOT EXISTS categories (
@@ -42,7 +32,7 @@ export async function initDatabase() {
       sort_order INTEGER NOT NULL DEFAULT 0,
       is_system INTEGER NOT NULL DEFAULT 0,
       icon TEXT DEFAULT '',
-      created_at TEXT DEFAULT (NOW() AT TIME ZONE 'UTC'),
+      created_at TEXT DEFAULT (datetime('now')),
       FOREIGN KEY (user_id) REFERENCES users(id),
       FOREIGN KEY (parent_id) REFERENCES categories(id) ON DELETE CASCADE
     );
@@ -52,11 +42,11 @@ export async function initDatabase() {
       user_id TEXT NOT NULL,
       type TEXT NOT NULL CHECK(type IN ('income', 'expense')),
       category_id TEXT NOT NULL,
-      amount DOUBLE PRECISION NOT NULL,
+      amount REAL NOT NULL,
       note TEXT DEFAULT '',
       record_date TEXT NOT NULL,
-      created_at TEXT DEFAULT (NOW() AT TIME ZONE 'UTC'),
-      updated_at TEXT DEFAULT (NOW() AT TIME ZONE 'UTC'),
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now')),
       FOREIGN KEY (user_id) REFERENCES users(id),
       FOREIGN KEY (category_id) REFERENCES categories(id)
     );
@@ -65,9 +55,9 @@ export async function initDatabase() {
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
       period_type TEXT NOT NULL CHECK(period_type IN ('daily', 'weekly', 'monthly')),
-      amount DOUBLE PRECISION NOT NULL,
-      created_at TEXT DEFAULT (NOW() AT TIME ZONE 'UTC'),
-      updated_at TEXT DEFAULT (NOW() AT TIME ZONE 'UTC'),
+      amount REAL NOT NULL,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now')),
       FOREIGN KEY (user_id) REFERENCES users(id),
       UNIQUE(user_id, period_type)
     );
@@ -77,7 +67,7 @@ export async function initDatabase() {
       user_id TEXT NOT NULL,
       input_text TEXT NOT NULL,
       corrected_category_id TEXT NOT NULL,
-      created_at TEXT DEFAULT (NOW() AT TIME ZONE 'UTC'),
+      created_at TEXT DEFAULT (datetime('now')),
       FOREIGN KEY (user_id) REFERENCES users(id),
       FOREIGN KEY (corrected_category_id) REFERENCES categories(id)
     );
@@ -89,7 +79,7 @@ export async function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_categories_parent ON categories(parent_id);
   `);
 
-  await seedDefaultCategories();
+  seedDefaultCategories();
 }
 
 const DEFAULT_CATEGORIES = [
@@ -106,34 +96,25 @@ const DEFAULT_CATEGORIES = [
   { name: '其他支出', icon: '📝', children: ['礼物', '捐赠', '罚款', '其他'] },
 ];
 
-async function seedDefaultCategories() {
-  const count = await query('SELECT COUNT(*) as count FROM categories WHERE user_id IS NULL');
-  if (parseInt(count.rows[0].count) > 0) return;
+function seedDefaultCategories() {
+  const count = db.prepare('SELECT COUNT(*) as count FROM categories WHERE user_id IS NULL').get() as { count: number };
+  if (count.count > 0) return;
 
-  const client = await getClient();
-  try {
-    await client.query('BEGIN');
+  const insert = db.transaction(() => {
     for (let i = 0; i < DEFAULT_CATEGORIES.length; i++) {
       const cat = DEFAULT_CATEGORIES[i];
       const parentId = `sys_${i + 1}`;
-      await client.query(
-        'INSERT INTO categories (id, name, level, sort_order, is_system, icon) VALUES ($1, $2, 1, $3, 1, $4)',
-        [parentId, cat.name, i, cat.icon]
-      );
+      db.prepare(
+        'INSERT INTO categories (id, name, level, sort_order, is_system, icon) VALUES (?, ?, 1, ?, 1, ?)'
+      ).run(parentId, cat.name, i, cat.icon);
       for (let j = 0; j < cat.children.length; j++) {
-        await client.query(
-          'INSERT INTO categories (id, name, parent_id, level, sort_order, is_system, icon) VALUES ($1, $2, $3, 2, $4, 1, $5)',
-          [`sys_${i + 1}_${j + 1}`, cat.children[j], parentId, j, '']
-        );
+        db.prepare(
+          'INSERT INTO categories (id, name, parent_id, level, sort_order, is_system, icon) VALUES (?, ?, ?, 2, ?, 1, ?)'
+        ).run(`sys_${i + 1}_${j + 1}`, cat.children[j], parentId, j, '');
       }
     }
-    await client.query('COMMIT');
-  } catch (e) {
-    await client.query('ROLLBACK');
-    throw e;
-  } finally {
-    client.release();
-  }
+  });
+  insert();
 }
 
-export { pool };
+export { db };

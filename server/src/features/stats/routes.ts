@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { query } from '../../shared/db';
+import { db } from '../../shared/db';
 import { authenticate } from '../../shared/middleware/auth';
 import { ValidationError } from '../../shared/errors';
 import crypto from 'crypto';
@@ -13,68 +13,64 @@ router.get('/dashboard', authenticate, async (req: Request, res: Response) => {
   const monthStart = today.slice(0, 7) + '-01';
 
   // Month summary
-  const monthResult = await query(`
+  const monthStats = db.prepare(`
     SELECT
       COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) as income,
       COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) as expense
-    FROM records WHERE user_id = $1 AND record_date >= $2 AND record_date <= $3
-  `, [userId, monthStart, today]);
+    FROM records WHERE user_id = ? AND record_date >= ? AND record_date <= ?
+  `).get(userId, monthStart, today) as { income: number; expense: number };
 
   // Today summary
-  const todayResult = await query(`
+  const todayStats = db.prepare(`
     SELECT
       COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) as income,
       COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) as expense
-    FROM records WHERE user_id = $1 AND record_date = $2
-  `, [userId, today]);
-
-  const monthStats = monthResult.rows[0];
-  const todayStats = todayResult.rows[0];
+    FROM records WHERE user_id = ? AND record_date = ?
+  `).get(userId, today) as { income: number; expense: number };
 
   // Budgets
-  const budgetsResult = await query('SELECT * FROM budgets WHERE user_id = $1', [userId]);
-  const budgets = budgetsResult.rows;
+  const budgets = db.prepare('SELECT * FROM budgets WHERE user_id = ?').all(userId) as any[];
 
   // Recent records
-  const recentResult = await query(`
+  const recentRecords = db.prepare(`
     SELECT r.*, c.name as category_name, c.icon as category_icon, c.parent_id,
       pc.name as parent_category_name
     FROM records r
     JOIN categories c ON r.category_id = c.id
     LEFT JOIN categories pc ON c.parent_id = pc.id
-    WHERE r.user_id = $1
+    WHERE r.user_id = ?
     ORDER BY r.record_date DESC, r.created_at DESC
     LIMIT 5
-  `, [userId]);
+  `).all(userId);
 
   // Calculate budget progress
   const budgetProgress = [];
   for (const b of budgets) {
     let spent = 0;
     if (b.period_type === 'daily') {
-      const r = await query("SELECT COALESCE(SUM(amount), 0) as total FROM records WHERE user_id = $1 AND type = 'expense' AND record_date = $2", [userId, today]);
-      spent = parseFloat(r.rows[0].total);
+      const r = db.prepare("SELECT COALESCE(SUM(amount), 0) as total FROM records WHERE user_id = ? AND type = 'expense' AND record_date = ?").get(userId, today) as { total: number };
+      spent = r.total;
     } else if (b.period_type === 'weekly') {
       const weekStart = new Date();
       weekStart.setDate(weekStart.getDate() - weekStart.getDay());
-      const r = await query("SELECT COALESCE(SUM(amount), 0) as total FROM records WHERE user_id = $1 AND type = 'expense' AND record_date >= $2", [userId, weekStart.toISOString().slice(0, 10)]);
-      spent = parseFloat(r.rows[0].total);
+      const r = db.prepare("SELECT COALESCE(SUM(amount), 0) as total FROM records WHERE user_id = ? AND type = 'expense' AND record_date >= ?").get(userId, weekStart.toISOString().slice(0, 10)) as { total: number };
+      spent = r.total;
     } else if (b.period_type === 'monthly') {
-      spent = parseFloat(monthStats.expense);
+      spent = monthStats.expense;
     }
     budgetProgress.push({
       ...b,
       spent,
-      remaining: Math.max(0, parseFloat(b.amount) - spent),
-      percentage: parseFloat(b.amount) > 0 ? Math.min(100, Math.round((spent / parseFloat(b.amount)) * 100)) : 0,
+      remaining: Math.max(0, b.amount - spent),
+      percentage: b.amount > 0 ? Math.min(100, Math.round((spent / b.amount) * 100)) : 0,
     });
   }
 
   res.json({
-    today: { income: parseFloat(todayStats.income), expense: parseFloat(todayStats.expense) },
-    month: { income: parseFloat(monthStats.income), expense: parseFloat(monthStats.expense) },
+    today: { income: todayStats.income, expense: todayStats.expense },
+    month: { income: monthStats.income, expense: monthStats.expense },
     budgets: budgetProgress,
-    recentRecords: recentResult.rows,
+    recentRecords,
   });
 });
 
@@ -89,14 +85,14 @@ router.post('/budgets', authenticate, async (req: Request, res: Response) => {
   const userId = req.user!.userId;
   const id = crypto.randomUUID();
 
-  await query(`
+  db.prepare(`
     INSERT INTO budgets (id, user_id, period_type, amount)
-    VALUES ($1, $2, $3, $4)
-    ON CONFLICT(user_id, period_type) DO UPDATE SET amount = EXCLUDED.amount, updated_at = NOW()
-  `, [id, userId, periodType, amount]);
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(user_id, period_type) DO UPDATE SET amount = excluded.amount, updated_at = datetime('now')
+  `).run(id, userId, periodType, amount);
 
-  const budget = await query('SELECT * FROM budgets WHERE user_id = $1 AND period_type = $2', [userId, periodType]);
-  res.status(201).json(budget.rows[0]);
+  const budget = db.prepare('SELECT * FROM budgets WHERE user_id = ? AND period_type = ?').get(userId, periodType);
+  res.status(201).json(budget);
 });
 
 router.put('/budgets/:id', authenticate, async (req: Request, res: Response) => {
@@ -104,14 +100,14 @@ router.put('/budgets/:id', authenticate, async (req: Request, res: Response) => 
   const { amount } = req.body;
   if (!amount || amount <= 0) throw new ValidationError('预算金额必须大于0');
 
-  await query('UPDATE budgets SET amount = $1, updated_at = NOW() WHERE id = $2 AND user_id = $3', [amount, id, req.user!.userId]);
+  db.prepare("UPDATE budgets SET amount = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?").run(amount, id, req.user!.userId);
 
-  const budget = await query('SELECT * FROM budgets WHERE id = $1', [id]);
-  res.json(budget.rows[0]);
+  const budget = db.prepare('SELECT * FROM budgets WHERE id = ?').get(id);
+  res.json(budget);
 });
 
 router.delete('/budgets/:id', authenticate, async (req: Request, res: Response) => {
-  await query('DELETE FROM budgets WHERE id = $1 AND user_id = $2', [req.params.id, req.user!.userId]);
+  db.prepare('DELETE FROM budgets WHERE id = ? AND user_id = ?').run(req.params.id, req.user!.userId);
   res.json({ message: '删除成功' });
 });
 
@@ -123,27 +119,27 @@ router.get('/trend', authenticate, async (req: Request, res: Response) => {
   if (!startDate || !endDate) throw new ValidationError('请提供起止日期');
 
   if (period === 'monthly') {
-    const data = await query(`
-      SELECT TO_CHAR(record_date::date, 'YYYY-MM') as period,
+    const data = db.prepare(`
+      SELECT strftime('%Y-%m', record_date) as period,
         COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) as income,
         COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) as expense
       FROM records
-      WHERE user_id = $1 AND record_date >= $2 AND record_date <= $3
-      GROUP BY TO_CHAR(record_date::date, 'YYYY-MM')
+      WHERE user_id = ? AND record_date >= ? AND record_date <= ?
+      GROUP BY strftime('%Y-%m', record_date)
       ORDER BY period
-    `, [userId, startDate, endDate]);
-    res.json(data.rows);
+    `).all(userId, startDate, endDate);
+    res.json(data);
   } else {
-    const data = await query(`
+    const data = db.prepare(`
       SELECT record_date as period,
         COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) as income,
         COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) as expense
       FROM records
-      WHERE user_id = $1 AND record_date >= $2 AND record_date <= $3
+      WHERE user_id = ? AND record_date >= ? AND record_date <= ?
       GROUP BY record_date
       ORDER BY period
-    `, [userId, startDate, endDate]);
-    res.json(data.rows);
+    `).all(userId, startDate, endDate);
+    res.json(data);
   }
 });
 
@@ -154,7 +150,7 @@ router.get('/breakdown', authenticate, async (req: Request, res: Response) => {
 
   if (!startDate || !endDate) throw new ValidationError('请提供起止日期');
 
-  const dataResult = await query(`
+  const data = db.prepare(`
     SELECT c.id as category_id, c.name as category_name, c.icon as category_icon,
       c.parent_id, pc.name as parent_category_name,
       SUM(r.amount) as total,
@@ -162,16 +158,16 @@ router.get('/breakdown', authenticate, async (req: Request, res: Response) => {
     FROM records r
     JOIN categories c ON r.category_id = c.id
     LEFT JOIN categories pc ON c.parent_id = pc.id
-    WHERE r.user_id = $1 AND r.type = $2 AND r.record_date >= $3 AND r.record_date <= $4
+    WHERE r.user_id = ? AND r.type = ? AND r.record_date >= ? AND r.record_date <= ?
     GROUP BY c.id
     ORDER BY total DESC
-  `, [userId, type, startDate, endDate]);
+  `).all(userId, type, startDate, endDate) as any[];
 
-  const totalAmount = dataResult.rows.reduce((sum: number, d: any) => sum + parseFloat(d.total), 0);
-  const dataWithPercentage = dataResult.rows.map((d: any) => ({
+  const totalAmount = data.reduce((sum, d) => sum + d.total, 0);
+  const dataWithPercentage = data.map(d => ({
     ...d,
-    total: parseFloat(d.total),
-    percentage: totalAmount > 0 ? Math.round((parseFloat(d.total) / totalAmount) * 10000) / 100 : 0,
+    total: d.total,
+    percentage: totalAmount > 0 ? Math.round((d.total / totalAmount) * 10000) / 100 : 0,
   }));
 
   res.json({ data: dataWithPercentage, total: totalAmount });
@@ -188,18 +184,17 @@ router.get('/category-records', authenticate, async (req: Request, res: Response
     SELECT r.*, c.name as category_name, c.icon as category_icon
     FROM records r
     JOIN categories c ON r.category_id = c.id
-    WHERE r.user_id = $1 AND r.category_id = $2
+    WHERE r.user_id = ? AND r.category_id = ?
   `;
   const params: any[] = [userId, categoryId];
-  let paramIdx = 3;
 
-  if (startDate) { sql += ` AND r.record_date >= $${paramIdx++}`; params.push(startDate); }
-  if (endDate) { sql += ` AND r.record_date <= $${paramIdx++}`; params.push(endDate); }
+  if (startDate) { sql += ' AND r.record_date >= ?'; params.push(startDate); }
+  if (endDate) { sql += ' AND r.record_date <= ?'; params.push(endDate); }
 
   sql += ' ORDER BY r.record_date DESC, r.created_at DESC';
 
-  const records = await query(sql, params);
-  res.json(records.rows);
+  const records = db.prepare(sql).all(...params);
+  res.json(records);
 });
 
 export const statsRouter = router;

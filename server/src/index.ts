@@ -59,14 +59,10 @@ app.use(errorHandler);
 // Initialize and start
 const port = config.port;
 
-initDatabase().then(() => {
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`🚀 Smart Ledger server running on port ${port}`);
-    console.log(`   Environment: ${config.nodeEnv}`);
-  });
-}).catch(err => {
-  console.error('Failed to initialize database:', err);
-  process.exit(1);
+initDatabase();
+app.listen(port, '0.0.0.0', () => {
+  console.log(`🚀 Smart Ledger server running on port ${port}`);
+  console.log(`   Environment: ${config.nodeEnv}`);
 });
 
 export { app };
