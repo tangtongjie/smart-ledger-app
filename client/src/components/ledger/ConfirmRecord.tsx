@@ -15,6 +15,7 @@ export default function ConfirmRecord({ parseResult, categories, onConfirm, onCa
   const [note, setNote] = useState(parseResult.note);
   const [date, setDate] = useState(parseResult.date);
   const [showCategoryPicker, setShowCategoryPicker] = useState(false);
+  const [expandedParent, setExpandedParent] = useState<string | null>(null);
 
   const filteredCategories = categories.filter(c => {
     if (c.level === 1) return true;
@@ -103,23 +104,26 @@ export default function ConfirmRecord({ parseResult, categories, onConfirm, onCa
                   <button
                     onClick={() => {
                       const subs = getSubCategories(cat.id);
-                      if (subs.length > 0) {
-                        setCategoryId(subs[0].id);
-                      } else {
+                      if (subs.length === 0) {
+                        // No sub-categories: select directly
                         setCategoryId(cat.id);
+                        setShowCategoryPicker(false);
+                        setExpandedParent(null);
+                      } else {
+                        // Has sub-categories: expand/collapse
+                        setExpandedParent(expandedParent === cat.id ? null : cat.id);
                       }
-                      setShowCategoryPicker(false);
                     }}
-                    className={`w-full text-left px-3 py-2 rounded-lg text-sm hover:bg-white transition-colors ${currentParent?.id === cat.id ? 'bg-white font-medium text-primary-600' : 'text-gray-700'}`}
+                    className={`w-full text-left px-3 py-2 rounded-lg text-sm hover:bg-white transition-colors ${expandedParent === cat.id ? 'bg-white font-medium text-primary-600' : 'text-gray-700'}`}
                   >
                     {cat.icon} {cat.name}
                   </button>
-                  {getSubCategories(cat.id).length > 0 && currentParent?.id === cat.id && (
+                  {getSubCategories(cat.id).length > 0 && expandedParent === cat.id && (
                     <div className="ml-6 mt-1 space-y-1">
                       {getSubCategories(cat.id).map(sub => (
                         <button
                           key={sub.id}
-                          onClick={() => { setCategoryId(sub.id); setShowCategoryPicker(false); }}
+                          onClick={() => { setCategoryId(sub.id); setShowCategoryPicker(false); setExpandedParent(null); }}
                           className={`w-full text-left px-3 py-1.5 rounded-lg text-xs hover:bg-white transition-colors ${categoryId === sub.id ? 'bg-white font-medium text-primary-600' : 'text-gray-500'}`}
                         >
                           {sub.name}
