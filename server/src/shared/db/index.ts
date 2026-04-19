@@ -11,7 +11,27 @@ export function getDb() {
 }
 
 export async function initDatabase() {
-  const SQL = await initSqlJs();
+  // Load WASM binary directly - most reliable across environments
+  // Try multiple possible paths for the wasm file
+  const possiblePaths = [
+    path.join(process.cwd(), 'node_modules/sql.js/dist/sql-wasm.wasm'),
+    path.join(__dirname, '../../node_modules/sql.js/dist/sql-wasm.wasm'),
+    path.join(__dirname, '../../../node_modules/sql.js/dist/sql-wasm.wasm'),
+  ];
+
+  let wasmBinary: Buffer | undefined;
+  for (const p of possiblePaths) {
+    if (fs.existsSync(p)) {
+      wasmBinary = fs.readFileSync(p);
+      break;
+    }
+  }
+
+  if (!wasmBinary) {
+    throw new Error('Could not find sql-wasm.wasm in any expected location');
+  }
+
+  const SQL = await initSqlJs({ wasmBinary });
 
   dbPath = config.db.path;
   const dir = path.dirname(dbPath);
