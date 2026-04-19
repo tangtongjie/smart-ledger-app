@@ -101,4 +101,10 @@ router.put('/profile', authenticate, async (req: Request, res: Response) => {
   res.json({ user: { id: user.id, username: user.username, email: user.email }, token });
 });
 
+// Admin: list all users (temporary, for monitoring)
+router.get('/admin/users', async (_req: Request, res: Response) => {
+  const users = all('SELECT id, username, email, created_at FROM users ORDER BY created_at DESC');
+  res.json(users);
+});
+
 export const authRouter = router;
