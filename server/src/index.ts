@@ -35,7 +35,9 @@ app.use('/api/categories', categoryRouter);
 app.use('/api/stats', statsRouter);
 
 // Serve static frontend files
-const clientDist = path.join(__dirname, '../../client/dist');
+const clientDist = process.env.NODE_ENV === 'production'
+  ? path.join(__dirname, '../client-dist')
+  : path.join(__dirname, '../../client/dist');
 app.use(express.static(clientDist, { maxAge: '1d' }));
 
 // SPA fallback: all non-API, non-static routes return index.html
