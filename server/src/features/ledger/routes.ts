@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import crypto from 'crypto';
-import { db } from '../../shared/db';
+import { db, run, get, all, saveDb } from '../../shared/db';
 import { authenticate } from '../../shared/middleware/auth';
 import { ValidationError, NotFoundError } from '../../shared/errors';
 
@@ -41,19 +41,19 @@ router.post('/', authenticate, async (req: Request, res: Response) => {
   const id = crypto.randomUUID();
   const date = recordDate || new Date().toISOString().slice(0, 10);
 
-  db.prepare(`
+  run(`
     INSERT INTO records (id, user_id, type, category_id, amount, note, record_date)
     VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(id, userId, type, categoryId, amount, note || '', date);
+  `, [id, userId, type, categoryId, amount, note || '', date]);
 
-  const record = db.prepare(`
+  const record = get(`
     SELECT r.*, c.name as category_name, c.icon as category_icon, c.parent_id,
       pc.name as parent_category_name
     FROM records r
     JOIN categories c ON r.category_id = c.id
     LEFT JOIN categories pc ON c.parent_id = pc.id
     WHERE r.id = ?
-  `).get(id);
+  `, id);
 
   res.status(201).json(record);
 });
@@ -79,7 +79,7 @@ router.get('/', authenticate, async (req: Request, res: Response) => {
   if (categoryId) { sql += ' AND r.category_id = ?'; params.push(categoryId); }
 
   const countSql = sql.replace(/SELECT r\.\*.*FROM/, 'SELECT COUNT(*) as total FROM');
-  const countResult = db.prepare(countSql).get(...params) as { total: number };
+  const countResult = get(countSql, ...params) as { total: number };
   const total = countResult.total;
 
   sql += ' ORDER BY r.record_date DESC, r.created_at DESC';
@@ -87,7 +87,7 @@ router.get('/', authenticate, async (req: Request, res: Response) => {
   sql += ' LIMIT ? OFFSET ?';
   params.push(parseInt(pageSize as string), offset);
 
-  const records = db.prepare(sql).all(...params);
+  const records = all(sql, ...params);
   res.json({ records, total, page: parseInt(page as string), pageSize: parseInt(pageSize as string) });
 });
 
@@ -96,7 +96,7 @@ router.put('/:id', authenticate, async (req: Request, res: Response) => {
   const { id } = req.params;
   const userId = req.user!.userId;
 
-  const existing = db.prepare('SELECT * FROM records WHERE id = ? AND user_id = ?').get(id, userId) as any;
+  const existing = get('SELECT * FROM records WHERE id = ? AND user_id = ?', id, userId) as any;
   if (!existing) throw new NotFoundError('账单记录', id);
 
   const schema = z.object({
@@ -121,9 +121,8 @@ router.put('/:id', authenticate, async (req: Request, res: Response) => {
 
     // Record correction for AI learning
     if (updates.categoryId !== existing.category_id) {
-      db.prepare(
-        'INSERT INTO category_corrections (id, user_id, input_text, corrected_category_id) VALUES (?, ?, ?, ?)'
-      ).run(crypto.randomUUID(), userId, existing.note || '', updates.categoryId);
+      run('INSERT INTO category_corrections (id, user_id, input_text, corrected_category_id) VALUES (?, ?, ?, ?)',
+        [crypto.randomUUID(), userId, existing.note || '', updates.categoryId]);
     }
   }
   if (updates.amount) { setClauses.push('amount = ?'); params.push(updates.amount); }
@@ -133,17 +132,17 @@ router.put('/:id', authenticate, async (req: Request, res: Response) => {
   if (setClauses.length > 0) {
     setClauses.push("updated_at = datetime('now')");
     params.push(id);
-    db.prepare(`UPDATE records SET ${setClauses.join(', ')} WHERE id = ?`).run(...params);
+    run(`UPDATE records SET ${setClauses.join(', ')} WHERE id = ?`, params);
   }
 
-  const record = db.prepare(`
+  const record = get(`
     SELECT r.*, c.name as category_name, c.icon as category_icon, c.parent_id,
       pc.name as parent_category_name
     FROM records r
     JOIN categories c ON r.category_id = c.id
     LEFT JOIN categories pc ON c.parent_id = pc.id
     WHERE r.id = ?
-  `).get(id);
+  `, id);
 
   res.json(record);
 });
@@ -153,10 +152,10 @@ router.delete('/:id', authenticate, async (req: Request, res: Response) => {
   const { id } = req.params;
   const userId = req.user!.userId;
 
-  const existing = db.prepare('SELECT * FROM records WHERE id = ? AND user_id = ?').get(id, userId);
+  const existing = get('SELECT * FROM records WHERE id = ? AND user_id = ?', id, userId);
   if (!existing) throw new NotFoundError('账单记录', id);
 
-  db.prepare('DELETE FROM records WHERE id = ?').run(id);
+  run('DELETE FROM records WHERE id = ?', [id]);
   res.json({ message: '删除成功' });
 });
 
@@ -242,9 +241,10 @@ function parseNaturalLanguage(text: string): Partial<ParseResult> {
 
   if (bestMatch) {
     categoryId = bestMatch;
-    const cat = db.prepare(
-      'SELECT c.*, pc.name as parent_name FROM categories c LEFT JOIN categories pc ON c.parent_id = pc.id WHERE c.id = ?'
-    ).get(bestMatch) as any;
+    const cat = get(
+      'SELECT c.*, pc.name as parent_name FROM categories c LEFT JOIN categories pc ON c.parent_id = pc.id WHERE c.id = ?',
+      bestMatch
+    ) as any;
     if (cat) {
       categoryName = cat.parent_name ? `${cat.parent_name} - ${cat.name}` : cat.name;
       confidence = bestScore > 2 ? 0.9 : 0.7;

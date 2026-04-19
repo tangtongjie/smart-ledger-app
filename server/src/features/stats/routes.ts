@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { db } from '../../shared/db';
+import { run, get, all } from '../../shared/db';
 import { authenticate } from '../../shared/middleware/auth';
 import { ValidationError } from '../../shared/errors';
 import crypto from 'crypto';
@@ -13,26 +13,26 @@ router.get('/dashboard', authenticate, async (req: Request, res: Response) => {
   const monthStart = today.slice(0, 7) + '-01';
 
   // Month summary
-  const monthStats = db.prepare(`
+  const monthStats = get(`
     SELECT
       COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) as income,
       COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) as expense
     FROM records WHERE user_id = ? AND record_date >= ? AND record_date <= ?
-  `).get(userId, monthStart, today) as { income: number; expense: number };
+  `, userId, monthStart, today) as { income: number; expense: number };
 
   // Today summary
-  const todayStats = db.prepare(`
+  const todayStats = get(`
     SELECT
       COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) as income,
       COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) as expense
     FROM records WHERE user_id = ? AND record_date = ?
-  `).get(userId, today) as { income: number; expense: number };
+  `, userId, today) as { income: number; expense: number };
 
   // Budgets
-  const budgets = db.prepare('SELECT * FROM budgets WHERE user_id = ?').all(userId) as any[];
+  const budgets = all('SELECT * FROM budgets WHERE user_id = ?', userId) as any[];
 
   // Recent records
-  const recentRecords = db.prepare(`
+  const recentRecords = all(`
     SELECT r.*, c.name as category_name, c.icon as category_icon, c.parent_id,
       pc.name as parent_category_name
     FROM records r
@@ -41,19 +41,19 @@ router.get('/dashboard', authenticate, async (req: Request, res: Response) => {
     WHERE r.user_id = ?
     ORDER BY r.record_date DESC, r.created_at DESC
     LIMIT 5
-  `).all(userId);
+  `, userId);
 
   // Calculate budget progress
   const budgetProgress = [];
   for (const b of budgets) {
     let spent = 0;
     if (b.period_type === 'daily') {
-      const r = db.prepare("SELECT COALESCE(SUM(amount), 0) as total FROM records WHERE user_id = ? AND type = 'expense' AND record_date = ?").get(userId, today) as { total: number };
+      const r = get("SELECT COALESCE(SUM(amount), 0) as total FROM records WHERE user_id = ? AND type = 'expense' AND record_date = ?", userId, today) as { total: number };
       spent = r.total;
     } else if (b.period_type === 'weekly') {
       const weekStart = new Date();
       weekStart.setDate(weekStart.getDate() - weekStart.getDay());
-      const r = db.prepare("SELECT COALESCE(SUM(amount), 0) as total FROM records WHERE user_id = ? AND type = 'expense' AND record_date >= ?").get(userId, weekStart.toISOString().slice(0, 10)) as { total: number };
+      const r = get("SELECT COALESCE(SUM(amount), 0) as total FROM records WHERE user_id = ? AND type = 'expense' AND record_date >= ?", userId, weekStart.toISOString().slice(0, 10)) as { total: number };
       spent = r.total;
     } else if (b.period_type === 'monthly') {
       spent = monthStats.expense;
@@ -85,13 +85,13 @@ router.post('/budgets', authenticate, async (req: Request, res: Response) => {
   const userId = req.user!.userId;
   const id = crypto.randomUUID();
 
-  db.prepare(`
+  run(`
     INSERT INTO budgets (id, user_id, period_type, amount)
     VALUES (?, ?, ?, ?)
     ON CONFLICT(user_id, period_type) DO UPDATE SET amount = excluded.amount, updated_at = datetime('now')
-  `).run(id, userId, periodType, amount);
+  `, [id, userId, periodType, amount]);
 
-  const budget = db.prepare('SELECT * FROM budgets WHERE user_id = ? AND period_type = ?').get(userId, periodType);
+  const budget = get('SELECT * FROM budgets WHERE user_id = ? AND period_type = ?', userId, periodType);
   res.status(201).json(budget);
 });
 
@@ -100,14 +100,14 @@ router.put('/budgets/:id', authenticate, async (req: Request, res: Response) => 
   const { amount } = req.body;
   if (!amount || amount <= 0) throw new ValidationError('预算金额必须大于0');
 
-  db.prepare("UPDATE budgets SET amount = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?").run(amount, id, req.user!.userId);
+  run("UPDATE budgets SET amount = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?", [amount, id, req.user!.userId]);
 
-  const budget = db.prepare('SELECT * FROM budgets WHERE id = ?').get(id);
+  const budget = get('SELECT * FROM budgets WHERE id = ?', id);
   res.json(budget);
 });
 
 router.delete('/budgets/:id', authenticate, async (req: Request, res: Response) => {
-  db.prepare('DELETE FROM budgets WHERE id = ? AND user_id = ?').run(req.params.id, req.user!.userId);
+  run('DELETE FROM budgets WHERE id = ? AND user_id = ?', [req.params.id, req.user!.userId]);
   res.json({ message: '删除成功' });
 });
 
@@ -119,7 +119,7 @@ router.get('/trend', authenticate, async (req: Request, res: Response) => {
   if (!startDate || !endDate) throw new ValidationError('请提供起止日期');
 
   if (period === 'monthly') {
-    const data = db.prepare(`
+    const data = all(`
       SELECT strftime('%Y-%m', record_date) as period,
         COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) as income,
         COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) as expense
@@ -127,10 +127,10 @@ router.get('/trend', authenticate, async (req: Request, res: Response) => {
       WHERE user_id = ? AND record_date >= ? AND record_date <= ?
       GROUP BY strftime('%Y-%m', record_date)
       ORDER BY period
-    `).all(userId, startDate, endDate);
+    `, userId, startDate, endDate);
     res.json(data);
   } else {
-    const data = db.prepare(`
+    const data = all(`
       SELECT record_date as period,
         COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) as income,
         COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) as expense
@@ -138,7 +138,7 @@ router.get('/trend', authenticate, async (req: Request, res: Response) => {
       WHERE user_id = ? AND record_date >= ? AND record_date <= ?
       GROUP BY record_date
       ORDER BY period
-    `).all(userId, startDate, endDate);
+    `, userId, startDate, endDate);
     res.json(data);
   }
 });
@@ -150,7 +150,7 @@ router.get('/breakdown', authenticate, async (req: Request, res: Response) => {
 
   if (!startDate || !endDate) throw new ValidationError('请提供起止日期');
 
-  const data = db.prepare(`
+  const data = all(`
     SELECT c.id as category_id, c.name as category_name, c.icon as category_icon,
       c.parent_id, pc.name as parent_category_name,
       SUM(r.amount) as total,
@@ -161,7 +161,7 @@ router.get('/breakdown', authenticate, async (req: Request, res: Response) => {
     WHERE r.user_id = ? AND r.type = ? AND r.record_date >= ? AND r.record_date <= ?
     GROUP BY c.id
     ORDER BY total DESC
-  `).all(userId, type, startDate, endDate) as any[];
+  `, userId, type, startDate, endDate) as any[];
 
   const totalAmount = data.reduce((sum, d) => sum + d.total, 0);
   const dataWithPercentage = data.map(d => ({
@@ -193,7 +193,7 @@ router.get('/category-records', authenticate, async (req: Request, res: Response
 
   sql += ' ORDER BY r.record_date DESC, r.created_at DESC';
 
-  const records = db.prepare(sql).all(...params);
+  const records = all(sql, ...params);
   res.json(records);
 });
 

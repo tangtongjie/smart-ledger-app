@@ -1,19 +1,35 @@
-import Database from 'better-sqlite3';
+import initSqlJs, { Database as SqlJsDatabase } from 'sql.js';
 import path from 'path';
+import fs from 'fs';
 import { config } from '../config';
 
-const db = new Database(config.db.path);
-
-// Enable WAL mode for better concurrent read performance
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+let db: SqlJsDatabase;
+let dbPath: string;
 
 export function getDb() {
   return db;
 }
 
-export function initDatabase() {
-  db.exec(`
+export async function initDatabase() {
+  const SQL = await initSqlJs();
+
+  dbPath = config.db.path;
+  const dir = path.dirname(dbPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  if (fs.existsSync(dbPath)) {
+    const buffer = fs.readFileSync(dbPath);
+    db = new SQL.Database(buffer);
+  } else {
+    db = new SQL.Database();
+  }
+
+  // Enable foreign keys
+  db.run('PRAGMA foreign_keys = ON');
+
+  db.run(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       username TEXT NOT NULL,
@@ -22,7 +38,9 @@ export function initDatabase() {
       created_at TEXT DEFAULT (datetime('now')),
       updated_at TEXT DEFAULT (datetime('now'))
     );
+  `);
 
+  db.run(`
     CREATE TABLE IF NOT EXISTS categories (
       id TEXT PRIMARY KEY,
       user_id TEXT,
@@ -36,7 +54,9 @@ export function initDatabase() {
       FOREIGN KEY (user_id) REFERENCES users(id),
       FOREIGN KEY (parent_id) REFERENCES categories(id) ON DELETE CASCADE
     );
+  `);
 
+  db.run(`
     CREATE TABLE IF NOT EXISTS records (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -50,7 +70,9 @@ export function initDatabase() {
       FOREIGN KEY (user_id) REFERENCES users(id),
       FOREIGN KEY (category_id) REFERENCES categories(id)
     );
+  `);
 
+  db.run(`
     CREATE TABLE IF NOT EXISTS budgets (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -61,7 +83,9 @@ export function initDatabase() {
       FOREIGN KEY (user_id) REFERENCES users(id),
       UNIQUE(user_id, period_type)
     );
+  `);
 
+  db.run(`
     CREATE TABLE IF NOT EXISTS category_corrections (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -71,15 +95,63 @@ export function initDatabase() {
       FOREIGN KEY (user_id) REFERENCES users(id),
       FOREIGN KEY (corrected_category_id) REFERENCES categories(id)
     );
-
-    CREATE INDEX IF NOT EXISTS idx_records_user_date ON records(user_id, record_date);
-    CREATE INDEX IF NOT EXISTS idx_records_user_type ON records(user_id, type);
-    CREATE INDEX IF NOT EXISTS idx_records_user_category ON records(user_id, category_id);
-    CREATE INDEX IF NOT EXISTS idx_categories_user ON categories(user_id);
-    CREATE INDEX IF NOT EXISTS idx_categories_parent ON categories(parent_id);
   `);
 
+  db.run('CREATE INDEX IF NOT EXISTS idx_records_user_date ON records(user_id, record_date)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_records_user_type ON records(user_id, type)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_records_user_category ON records(user_id, category_id)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_categories_user ON categories(user_id)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_categories_parent ON categories(parent_id)');
+
   seedDefaultCategories();
+  saveDb();
+}
+
+// Save database to disk
+export function saveDb() {
+  if (!db || !dbPath) return;
+  const data = db.export();
+  const buffer = Buffer.from(data);
+  fs.writeFileSync(dbPath, buffer);
+}
+
+// Helper: run a query that modifies data and save
+export function run(sql: string, params?: any[]) {
+  if (params && params.length > 0) {
+    db.run(sql, params);
+  } else {
+    db.run(sql);
+  }
+  saveDb();
+}
+
+// Helper: get a single row
+export function get(sql: string, ...params: any[]): any | undefined {
+  const stmt = db.prepare(sql);
+  if (params.length > 0) {
+    stmt.bind(params);
+  }
+  if (stmt.step()) {
+    const row = stmt.getAsObject();
+    stmt.free();
+    return row;
+  }
+  stmt.free();
+  return undefined;
+}
+
+// Helper: get all rows
+export function all(sql: string, ...params: any[]): any[] {
+  const stmt = db.prepare(sql);
+  if (params.length > 0) {
+    stmt.bind(params);
+  }
+  const rows: any[] = [];
+  while (stmt.step()) {
+    rows.push(stmt.getAsObject());
+  }
+  stmt.free();
+  return rows;
 }
 
 const DEFAULT_CATEGORIES = [
@@ -97,24 +169,17 @@ const DEFAULT_CATEGORIES = [
 ];
 
 function seedDefaultCategories() {
-  const count = db.prepare('SELECT COUNT(*) as count FROM categories WHERE user_id IS NULL').get() as { count: number };
+  const count = get('SELECT COUNT(*) as count FROM categories WHERE user_id IS NULL') as { count: number };
   if (count.count > 0) return;
 
-  const insert = db.transaction(() => {
-    for (let i = 0; i < DEFAULT_CATEGORIES.length; i++) {
-      const cat = DEFAULT_CATEGORIES[i];
-      const parentId = `sys_${i + 1}`;
-      db.prepare(
-        'INSERT INTO categories (id, name, level, sort_order, is_system, icon) VALUES (?, ?, 1, ?, 1, ?)'
-      ).run(parentId, cat.name, i, cat.icon);
-      for (let j = 0; j < cat.children.length; j++) {
-        db.prepare(
-          'INSERT INTO categories (id, name, parent_id, level, sort_order, is_system, icon) VALUES (?, ?, ?, 2, ?, 1, ?)'
-        ).run(`sys_${i + 1}_${j + 1}`, cat.children[j], parentId, j, '');
-      }
+  for (let i = 0; i < DEFAULT_CATEGORIES.length; i++) {
+    const cat = DEFAULT_CATEGORIES[i];
+    const parentId = `sys_${i + 1}`;
+    run('INSERT INTO categories (id, name, level, sort_order, is_system, icon) VALUES (?, ?, 1, ?, 1, ?)', [parentId, cat.name, i, cat.icon]);
+    for (let j = 0; j < cat.children.length; j++) {
+      run('INSERT INTO categories (id, name, parent_id, level, sort_order, is_system, icon) VALUES (?, ?, ?, 2, ?, 1, ?)', [`sys_${i + 1}_${j + 1}`, cat.children[j], parentId, j, '']);
     }
-  });
-  insert();
+  }
 }
 
 export { db };
