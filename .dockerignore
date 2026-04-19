@@ -1,6 +1,10 @@
 node_modules/
-dist/
+client/dist/
+server/dist/
 *.db
+*.db-shm
+*.db-wal
 .env
 .git
 .codebuddy
+client/tsconfig.tsbuildinfo
