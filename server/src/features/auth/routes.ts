@@ -107,4 +107,20 @@ router.get('/admin/users', async (_req: Request, res: Response) => {
   res.json(users);
 });
 
+// Admin: user stats (record count per user)
+router.get('/admin/stats', async (_req: Request, res: Response) => {
+  const userStats = all(
+    `SELECT u.id, u.username, u.email, u.created_at,
+       COUNT(r.id) as record_count,
+       COALESCE(SUM(CASE WHEN r.type = 'expense' THEN r.amount ELSE 0 END), 0) as total_expense,
+       COALESCE(SUM(CASE WHEN r.type = 'income' THEN r.amount ELSE 0 END), 0) as total_income
+     FROM users u
+     LEFT JOIN records r ON r.user_id = u.id
+     GROUP BY u.id
+     ORDER BY record_count DESC`
+  );
+  const totalRecords = get('SELECT COUNT(*) as count FROM records') as any;
+  res.json({ users: userStats, totalRecords: totalRecords.count });
+});
+
 export const authRouter = router;
