@@ -39,7 +39,7 @@ router.post('/', authenticate, async (req: Request, res: Response) => {
   const { type, categoryId, amount, note, recordDate } = parsed.data;
   const userId = req.user!.userId;
   const id = crypto.randomUUID();
-  const date = recordDate || new Date().toISOString().slice(0, 10);
+  const date = recordDate || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
 
   run(`
     INSERT INTO records (id, user_id, type, category_id, amount, note, record_date)
@@ -130,7 +130,7 @@ router.put('/:id', authenticate, async (req: Request, res: Response) => {
   if (updates.recordDate) { setClauses.push('record_date = ?'); params.push(updates.recordDate); }
 
   if (setClauses.length > 0) {
-    setClauses.push("updated_at = datetime('now')");
+    setClauses.push("updated_at = datetime('now', '+8 hours')");
     params.push(id);
     run(`UPDATE records SET ${setClauses.join(', ')} WHERE id = ?`, params);
   }
@@ -262,7 +262,7 @@ function parseNaturalLanguage(text: string): Partial<ParseResult> {
   }
 
   // Determine date
-  const today = new Date();
+  const today = new Date(Date.now() + 8 * 3600000);
   let date = today.toISOString().slice(0, 10);
 
   if (text.includes('昨天')) {

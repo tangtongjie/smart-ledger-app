@@ -55,8 +55,8 @@ export async function initDatabase() {
       username TEXT NOT NULL,
       email TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
-      created_at TEXT DEFAULT (datetime('now')),
-      updated_at TEXT DEFAULT (datetime('now'))
+      created_at TEXT DEFAULT (datetime('now', '+8 hours')),
+      updated_at TEXT DEFAULT (datetime('now', '+8 hours'))
     );
   `);
 
@@ -70,7 +70,7 @@ export async function initDatabase() {
       sort_order INTEGER NOT NULL DEFAULT 0,
       is_system INTEGER NOT NULL DEFAULT 0,
       icon TEXT DEFAULT '',
-      created_at TEXT DEFAULT (datetime('now')),
+      created_at TEXT DEFAULT (datetime('now', '+8 hours')),
       FOREIGN KEY (user_id) REFERENCES users(id),
       FOREIGN KEY (parent_id) REFERENCES categories(id) ON DELETE CASCADE
     );
@@ -85,8 +85,8 @@ export async function initDatabase() {
       amount REAL NOT NULL,
       note TEXT DEFAULT '',
       record_date TEXT NOT NULL,
-      created_at TEXT DEFAULT (datetime('now')),
-      updated_at TEXT DEFAULT (datetime('now')),
+      created_at TEXT DEFAULT (datetime('now', '+8 hours')),
+      updated_at TEXT DEFAULT (datetime('now', '+8 hours')),
       FOREIGN KEY (user_id) REFERENCES users(id),
       FOREIGN KEY (category_id) REFERENCES categories(id)
     );
@@ -98,8 +98,8 @@ export async function initDatabase() {
       user_id TEXT NOT NULL,
       period_type TEXT NOT NULL CHECK(period_type IN ('daily', 'weekly', 'monthly')),
       amount REAL NOT NULL,
-      created_at TEXT DEFAULT (datetime('now')),
-      updated_at TEXT DEFAULT (datetime('now')),
+      created_at TEXT DEFAULT (datetime('now', '+8 hours')),
+      updated_at TEXT DEFAULT (datetime('now', '+8 hours')),
       FOREIGN KEY (user_id) REFERENCES users(id),
       UNIQUE(user_id, period_type)
     );
@@ -111,7 +111,7 @@ export async function initDatabase() {
       user_id TEXT NOT NULL,
       input_text TEXT NOT NULL,
       corrected_category_id TEXT NOT NULL,
-      created_at TEXT DEFAULT (datetime('now')),
+      created_at TEXT DEFAULT (datetime('now', '+8 hours')),
       FOREIGN KEY (user_id) REFERENCES users(id),
       FOREIGN KEY (corrected_category_id) REFERENCES categories(id)
     );

@@ -9,7 +9,7 @@ const router = Router();
 // Get dashboard summary
 router.get('/dashboard', authenticate, async (req: Request, res: Response) => {
   const userId = req.user!.userId;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
   const monthStart = today.slice(0, 7) + '-01';
 
   // Month summary
@@ -51,7 +51,7 @@ router.get('/dashboard', authenticate, async (req: Request, res: Response) => {
       const r = get("SELECT COALESCE(SUM(amount), 0) as total FROM records WHERE user_id = ? AND type = 'expense' AND record_date = ?", userId, today) as { total: number };
       spent = r.total;
     } else if (b.period_type === 'weekly') {
-      const weekStart = new Date();
+      const weekStart = new Date(Date.now() + 8 * 3600000);
       weekStart.setDate(weekStart.getDate() - weekStart.getDay());
       const r = get("SELECT COALESCE(SUM(amount), 0) as total FROM records WHERE user_id = ? AND type = 'expense' AND record_date >= ?", userId, weekStart.toISOString().slice(0, 10)) as { total: number };
       spent = r.total;
@@ -88,7 +88,7 @@ router.post('/budgets', authenticate, async (req: Request, res: Response) => {
   run(`
     INSERT INTO budgets (id, user_id, period_type, amount)
     VALUES (?, ?, ?, ?)
-    ON CONFLICT(user_id, period_type) DO UPDATE SET amount = excluded.amount, updated_at = datetime('now')
+    ON CONFLICT(user_id, period_type) DO UPDATE SET amount = excluded.amount, updated_at = datetime('now', '+8 hours')
   `, [id, userId, periodType, amount]);
 
   const budget = get('SELECT * FROM budgets WHERE user_id = ? AND period_type = ?', userId, periodType);
@@ -100,7 +100,7 @@ router.put('/budgets/:id', authenticate, async (req: Request, res: Response) => 
   const { amount } = req.body;
   if (!amount || amount <= 0) throw new ValidationError('预算金额必须大于0');
 
-  run("UPDATE budgets SET amount = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?", [amount, id, req.user!.userId]);
+  run("UPDATE budgets SET amount = ?, updated_at = datetime('now', '+8 hours') WHERE id = ? AND user_id = ?", [amount, id, req.user!.userId]);
 
   const budget = get('SELECT * FROM budgets WHERE id = ?', id);
   res.json(budget);

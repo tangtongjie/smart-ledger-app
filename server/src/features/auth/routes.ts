@@ -93,7 +93,7 @@ router.put('/profile', authenticate, async (req: Request, res: Response) => {
 
   const { username } = parsed.data;
   if (username) {
-    run("UPDATE users SET username = ?, updated_at = datetime('now') WHERE id = ?", [username, req.user!.userId]);
+    run("UPDATE users SET username = ?, updated_at = datetime('now', '+8 hours') WHERE id = ?", [username, req.user!.userId]);
   }
 
   const user = get('SELECT id, username, email FROM users WHERE id = ?', req.user!.userId) as any;
