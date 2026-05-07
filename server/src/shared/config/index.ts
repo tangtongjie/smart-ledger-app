@@ -8,7 +8,7 @@ export const config = {
     expiresIn: '7d',
   },
   db: {
-    path: process.env.DB_PATH || path.join(process.cwd(), 'data', 'smartledger.db'),
+    path: process.env.DB_PATH || path.join(process.env.RENDER_DISK_PATH || path.join(process.cwd(), 'data'), 'smartledger.db'),
   },
   cors: {
     origin: process.env.CORS_ORIGIN || '*',
