@@ -1,0 +1,125 @@
+.stats-page {
+  min-height: 100vh;
+  background: #f5f5f5;
+  padding-bottom: 20px;
+}
+
+.stats-overview {
+  display: flex;
+  margin: 16px;
+  gap: 8px;
+}
+
+.so-item {
+  flex: 1;
+  background: #fff;
+  border-radius: 12px;
+  padding: 16px 12px;
+  text-align: center;
+}
+
+.so-label {
+  font-size: 12px;
+  color: #999;
+  display: block;
+}
+
+.so-value {
+  font-size: 20px;
+  font-weight: 700;
+  color: #333;
+  margin-top: 6px;
+  display: block;
+}
+
+.so-value.expense { color: #EF4444; }
+.so-value.income { color: #10B981; }
+
+.month-switch {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 16px;
+}
+
+.ms-btn {
+  font-size: 18px;
+  color: #4F46E5;
+  padding: 0 20px;
+}
+
+.ms-title {
+  font-size: 17px;
+  font-weight: 600;
+  color: #333;
+}
+
+.cat-chart {
+  margin: 0 16px;
+  background: #fff;
+  border-radius: 16px;
+  padding: 20px;
+}
+
+.chart-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: #1a1a1a;
+  margin-bottom: 16px;
+  display: block;
+}
+
+.cat-row {
+  margin-bottom: 16px;
+}
+
+.cat-info {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.cat-name {
+  font-size: 14px;
+  color: #333;
+}
+
+.cat-amount {
+  font-size: 14px;
+  font-weight: 600;
+  color: #333;
+}
+
+.cat-bar-bg {
+  height: 6px;
+  background: #f0f0f0;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.cat-bar {
+  height: 100%;
+  background: linear-gradient(90deg, #4F46E5, #7C3AED);
+  border-radius: 3px;
+}
+
+.cat-pct {
+  font-size: 11px;
+  color: #999;
+  margin-top: 4px;
+  display: block;
+}
+
+.empty {
+  text-align: center;
+  padding: 30px 0;
+  color: #999;
+}
+
+.loading {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 100vh;
+  color: #999;
+}
